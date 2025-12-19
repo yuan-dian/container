@@ -14,6 +14,7 @@ declare (strict_types=1);
 namespace yuandian\Container\Context;
 
 use ArrayObject;
+use yuandian\Container\LifecycleManager;
 
 class Context implements ContextInterface
 {
@@ -67,14 +68,13 @@ class Context implements ContextInterface
      */
     public static function initDriver(): void
     {
-        $eventLoopClass = '';
+        $eventLoopClass = LifecycleManager::$driver;
         static::$driver ??= match ($eventLoopClass) {
             'Swoole' => Swoole::class,
             'Swow' => Swow::class,
             default => Fiber::class,
         };
     }
-
 }
 
 Context::initDriver();

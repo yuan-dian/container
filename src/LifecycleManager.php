@@ -13,8 +13,7 @@ declare (strict_types=1);
 
 namespace yuandian\Container;
 
-use Throwable;
-use yuandian\Container\Coroutine\ContextManager;
+use yuandian\Container\Context\Context;
 
 /**
  * 生命周期管理
@@ -23,6 +22,12 @@ class LifecycleManager
 {
     private static array $globalInstances = [];
     private static array $cache = []; // 缓存生命周期判断结果
+
+    private static ?bool $isCoroutine = null;
+    /**
+     * 协程驱动
+     */
+    public static string $driver;
 
     /**
      * 获取全局实例
@@ -40,40 +45,14 @@ class LifecycleManager
         self::$globalInstances[$id] = $instance;
     }
 
-    /**
-     * 获取请求级别实例
-     */
-    public static function getRequest(string $id)
+    public static function getContext(string $id): mixed
     {
-        $context = static::getContext();
-        return $context[$id] ?? null;
+        return Context::get($id);
     }
 
-    /**
-     * 设置请求级别实例
-     */
-    public static function setRequest(string $id, $instance): void
+    public static function setContext(string $id, $instance): void
     {
-        $context = static::getContext();
-        $context[$id] = $instance;
-    }
-
-    /**
-     * 判断当前是否是请求协程或其子协程
-     */
-    public static function isRequestCoroutine(): bool
-    {
-        $context = static::getContext();
-        return $context['is_request_coroutine'] ?? false;
-    }
-
-    /**
-     * 显式标记请求协程（包括子协程）
-     */
-    public static function markRequestCoroutine(): void
-    {
-        $context = static::getContext();
-        $context['is_request_coroutine'] = true;
+        Context::set($id, $instance);
     }
 
     /**
@@ -93,33 +72,35 @@ class LifecycleManager
         return self::$cache[$id] ?? null;
     }
 
-    /**
-     * 创建协程并继承父上下文
-     * @param callable $callable
-     * @param mixed ...$data
-     * @return mixed
-     * @date 2024/12/24 09:28
-     * @author 原点 467490186@qq.com
-     */
-    public static function run(callable $callable, mixed ...$data): mixed
+    public static function isCoroutine(): bool
     {
-        return ContextManager::getInstance()::run($callable, $data);
-    }
-
-    /**
-     * 获取上下文
-     * @return array|mixed
-     * @date 2025/5/23 下午6:02
-     * @author 原点 467490186@qq.com
-     */
-    private static function getContext(): mixed
-    {
-        try {
-            return ContextManager::getInstance()->getContext();
-        }catch (Throwable $throwable){
-            return [];
+        if (static::$isCoroutine !== null) {
+            return static::$isCoroutine;
         }
-
-
+        // 支持 Webman
+        if (class_exists(\Workerman\Worker::class)) {
+            self::$driver = match (\Workerman\Worker::$eventLoopClass) {
+                \Workerman\Events\Swoole::class => 'Swoole',
+                \Workerman\Events\Swow::class => 'Swow',
+                \Workerman\Events\Fiber::class => 'Fiber',
+                default => '',
+            };
+            static::$isCoroutine = !empty(self::$driver);
+            return static::$isCoroutine;
+        }
+        // 支持 Swoole 协程
+        if (class_exists(\Swoole\Coroutine::class) && \Swoole\Coroutine::getCid() > 0) {
+            self::$driver = 'Swoole';
+            static::$isCoroutine = true;
+            return static::$isCoroutine;
+        }
+        // 支持 Swow 协程
+        if (class_exists(\Swow\Coroutine::class) && \Swow\Coroutine::getCurrent()) {
+            self::$driver = 'Swow';
+            static::$isCoroutine = true;
+            return static::$isCoroutine;
+        }
+        static::$isCoroutine = false;
+        return static::$isCoroutine;
     }
 }

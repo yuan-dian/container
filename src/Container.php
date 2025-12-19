@@ -17,6 +17,7 @@ use Closure;
 use Psr\Container\ContainerInterface;
 use ReflectionException;
 use ReflectionFunction;
+use Throwable;
 use yuandian\Container\Attributes\Inject;
 use yuandian\Container\Attributes\RequestScoped;
 use yuandian\Container\Attributes\SingletonScoped;
@@ -111,9 +112,13 @@ class Container implements ContainerInterface
     public function instanceRequest(string $abstract, object $instance): static
     {
         $abstract = $this->getAlias($abstract);
-
-        LifecycleManager::setRequest($abstract, $instance);
-
+        // 判断是否是协程环境
+        if (LifecycleManager::isCoroutine()) {
+            LifecycleManager::setContext($abstract, $instance);
+        } else {
+            // 不是协程缓存统一使用全局容器
+            LifecycleManager::setGlobal($abstract, $instance);
+        }
         return $this;
     }
 
@@ -183,20 +188,20 @@ class Container implements ContainerInterface
         if ($instance = LifecycleManager::getGlobal($className)) {
             return $instance;
         }
-        // 检查请求生命周期容器是否存在实例
-        if ($instance = LifecycleManager::getRequest($className)) {
+
+        // 判断是否是协程上下文是否存在指定对象
+        if (LifecycleManager::isCoroutine() && $instance = LifecycleManager::getContext($className)) {
             return $instance;
         }
+        // 实例化实例
+        $instance = $this->invoke($className, $vars);
 
         // 判断生命周期类型
         $isRequestScope = $this->isRequestScope($className);
 
-        // 实例化实例
-        $instance = $this->invoke($className, $vars);
-
         if ($isRequestScope) {
             // 存储在请求生命周期容器
-            LifecycleManager::setRequest($className, $instance);
+            LifecycleManager::setContext($className, $instance);
         } else {
             // 存储在全局生命周期容器
             LifecycleManager::setGlobal($className, $instance);
@@ -233,8 +238,19 @@ class Container implements ContainerInterface
 
         // 自动注入
         foreach ($classReflector->getProperties() as $property) {
-            if (!$property->isInitialized($instance) && $property->hasAttribute(Inject::class)) {
-                $property->setValue($instance, $this->make($property->getType()->getName()));
+            if (!$property->hasAttribute(Inject::class)) {
+                continue;
+            }
+            if ($property->isInitialized($instance)) {
+                continue;
+            }
+            $type = $property->getType();
+            if ($type && !$type->isBuiltin()) {
+                try {
+                    $property->setValue($instance, $this->make($property->getType()->getName()));
+                } catch (Throwable $throwable) {
+                    throw new ClassNotFoundException($throwable->getMessage());
+                }
             }
         }
         return $instance;
@@ -286,7 +302,7 @@ class Container implements ContainerInterface
             throw new FuncNotFoundException('method not exists: ' . $class . '::' . $method . '()');
         }
 
-        $methodReflector =  $classReflector->getMethod($method);
+        $methodReflector = $classReflector->getMethod($method);
 
         $args = ParametersResolver::getArguments($methodReflector, $vars);
 
@@ -321,7 +337,7 @@ class Container implements ContainerInterface
      */
     public function get(string $id): mixed
     {
-        if ($this->has($id)) {
+        if ($this->has($id) || class_exists($id)) {
             return $this->make($id);
         }
         throw new ClassNotFoundException('class not exists: ' . $id);
@@ -346,10 +362,8 @@ class Container implements ContainerInterface
         if ($className instanceof Closure) {
             return true;
         }
-        // 非请求协程，直接判断部署请求生命周期
-        $isRequestScope = LifecycleManager::isRequestCoroutine();
         // 非请求协程，直接判定为全局生命周期
-        if ($isRequestScope === false) {
+        if (LifecycleManager::isCoroutine() === false) {
             return false;
         }
 
@@ -400,7 +414,7 @@ class Container implements ContainerInterface
         }
         $className = $this->getAlias($id);
         return LifecycleManager::getGlobal($className) !== null
-            || LifecycleManager::getRequest($className) !== null;
+            || LifecycleManager::getContext($className) !== null;
     }
 
     /**
