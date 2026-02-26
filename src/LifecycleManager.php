@@ -104,3 +104,5 @@ class LifecycleManager
         return static::$isCoroutine;
     }
 }
+
+LifecycleManager::isCoroutine();

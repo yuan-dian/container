@@ -48,6 +48,20 @@ class ParametersResolver
             if ($param->isVariadic()) {
                 return array_merge($args, array_values($vars));
             }
+            $value = null;
+
+            // 按位置绑定
+            if ($isList && !empty($vars)) {
+                $value = array_shift($vars);
+            }
+            // 按名称绑定
+            if (empty($value) && !$isList && array_key_exists($name, $vars)) {
+                $value = $vars[$name];
+            }
+            // 默认值处理
+            if (empty($value) && $param->isDefaultValueAvailable()) {
+                $value = $param->getDefaultValue();
+            }
 
             // 非标量类型参数（类/对象）
             if ($reflectionType instanceof ReflectionNamedType && $reflectionType->isBuiltin() === false) {
@@ -55,26 +69,13 @@ class ParametersResolver
                 if ($className == 'self') {
                     $className = $param->getDeclaringClass()->getName();
                 }
-                $args[] = self::getClassInstance($className, $vars, $param);
-                continue;
+                $value = self::getClassInstance($className, $value, $param);
+            }
+            if ($value === null && !$reflectionType->allowsNull()) {
+                throw new InvalidArgumentException('method param miss:' . $name);
             }
 
-            // 按位置绑定
-            if ($isList && !empty($vars)) {
-                $args[] = array_shift($vars);
-                continue;
-            }
-            // 按名称绑定
-            if (!$isList && array_key_exists($name, $vars)) {
-                $args[] = $vars[$name];
-                continue;
-            }
-            // 默认值处理
-            if ($param->isDefaultValueAvailable()) {
-                $args[] = $param->getDefaultValue();
-                continue;
-            }
-            throw new InvalidArgumentException('method param miss:' . $name);
+            $args[] = $value;
         }
 
         return $args;
@@ -89,23 +90,17 @@ class ParametersResolver
      * @date 2024/12/24 13:51
      * @author 原点 467490186@qq.com
      */
-    protected static function getClassInstance(string $className, array &$vars, ParameterReflector $param): mixed
+    protected static function getClassInstance(string $className, mixed $value, ParameterReflector $param): mixed
     {
-        $array = $vars;
-        $value = array_shift($array);
-
         if ($value instanceof $className) {
-            $result = $value;
-            array_shift($vars);
-        } else {
-            $instance = Container::getInstance();
-            if ($param->isDefaultValueAvailable()) {
-                $result = $instance->bound($className) ? $instance->make($className) : $param->getDefaultValue();
-            } else {
-                $result = $instance->make($className);
-            }
+            return $value;
         }
-
+        $container = Container::getInstance();
+        if ($param->isDefaultValueAvailable()) {
+            $result = $container->has($className) ? $container->make($className) : $param->getDefaultValue();
+        } else {
+            $result = $container->make($className);
+        }
         return $result;
     }
 }
